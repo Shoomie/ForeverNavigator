@@ -59,14 +59,18 @@ def clean_minimap_overlays(sq_rgb: np.ndarray) -> np.ndarray:
     r = sq_rgb[:, :, 0].astype(np.int16)
     g = sq_rgb[:, :, 1].astype(np.int16)
     b = sq_rgb[:, :, 2].astype(np.int16)
-    ov = ((b - r > 22) & (b > 145) & (g > 115)) | ((b > 200) & (g > 190) & (r > 170))
+    # Glowing Questie / WoW quest-blob rings have bright white-blue cores and light-blue halos
+    # (high R+G+B, unlike dark/saturated dungeon water where R is low).
+    ov_core = (b > 195) & (g > 185) & (r > 165)
+    ov_halo = (b - r > 14) & (b > 140) & (g > 115) & (r > 85)
+    ov = ov_core | ov_halo
     # Morphological opening rejects isolated single-pixel noise while keeping connected quest-border strokes
     opened = cv2.morphologyEx(ov.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
     frac = float(opened.mean())
-    if 0.005 < frac < 0.32:
-        mask = cv2.dilate(opened, np.ones((5, 5), np.uint8)) * 255
-        if float((mask > 0).mean()) < 0.45:
-            return cv2.inpaint(sq_rgb, mask, 4, cv2.INPAINT_TELEA)
+    if 0.005 < frac < 0.55:
+        mask = cv2.dilate(opened, np.ones((7, 7), np.uint8)) * 255
+        if float((mask > 0).mean()) < 0.65:
+            return cv2.inpaint(sq_rgb, mask, 5, cv2.INPAINT_TELEA)
     return sq_rgb
 
 
@@ -215,6 +219,7 @@ class MinimapTracker:
         self._last_loading_screen_t: Optional[float] = None
         self._jump_cand_px: Optional[np.ndarray] = None
         self._jump_confirm_count: int = 0
+        self._nn_disagree_count: int = 0
         self._switch_cand_slug: Optional[str] = None
         self._switch_confirm_count: int = 0
         self._switch_cand_since_t: float = 0.0
@@ -505,6 +510,7 @@ class MinimapTracker:
             self._last_loading_screen_t = None
             self._jump_cand_px = None
             self._jump_confirm_count = 0
+            self._nn_disagree_count = 0
             self._switch_cand_slug = None
             self._switch_confirm_count = 0
             self.trail_px.clear()
@@ -731,6 +737,12 @@ class MinimapTracker:
                 neural_pred = self.last_neural_pred
             else:
                 neural_pred = self._neural.predict(crop, top_k=5)
+                if neural_pred is not None and neural_pred.best_prob < 0.45:
+                    cleaned_crop = clean_minimap_overlays(crop)
+                    if cleaned_crop is not crop:
+                        cleaned_pred = self._neural.predict(cleaned_crop, top_k=5)
+                        if cleaned_pred is not None and cleaned_pred.best_prob > neural_pred.best_prob:
+                            neural_pred = cleaned_pred
                 self.last_neural_pred = neural_pred
                 self._last_neural_run_t = t0
                 if neural_pred is not None:
@@ -821,12 +833,12 @@ class MinimapTracker:
 
         if self.high_precision:
             angles_deg = (0.0,) if not self.rotate_minimap else tuple(float(a) for a in range(0, 360, 15))
-            zoom_radii_yd = (32.0, 45.0, 62.0, 85.0, 115.0, 155.0, 210.0, 265.0)
+            zoom_radii_yd = (45.0, 62.0, 85.0, 115.0, 155.0, 210.0, 265.0)
             coarse_radii_yd = (60.0, 105.0, 175.0, 260.0)
             top_k_cands = 10
         else:
             angles_deg = (0.0,) if not self.rotate_minimap else tuple(float(a) for a in range(0, 360, 30))
-            zoom_radii_yd = (40.0, 62.0, 95.0, 140.0, 200.0, 255.0)
+            zoom_radii_yd = (45.0, 65.0, 95.0, 140.0, 200.0, 255.0)
             coarse_radii_yd = (75.0, 140.0, 255.0)
             top_k_cands = 8
 
@@ -885,11 +897,84 @@ class MinimapTracker:
                 prev_work_xy=prev_wxy, plausible_radius_work=plaus_w,
                 tpl_cache=tpl_cache,
             )
+            # On cold-start in a non-outdoor dungeon, symmetric corridors/floors can cause a small-scale
+            # global peak at the opposite end of the map. Cross-check a window around neural (norm_u, norm_v)
+            # and prefer it when it has a solid OpenCV match.
+            if (
+                prev_wxy is None
+                and not force_full_map
+                and not self._is_outdoor_zone.get(slug, False)
+                and neural_pred is not None
+                and neural_pred.best_slug == slug
+                and neural_pred.best_prob >= 0.65
+            ):
+                nn_wxy = (float(neural_pred.norm_u) * float(w_sz), float(neural_pred.norm_v) * float(w_sz))
+                nn_rad_w = max(24.0, (85.0 * d.map_scale) / ratio)
+                sc_nn, xy_nn = self._match_single_dungeon(
+                    slug, crop_sil, crop_edge, scales_px, angles_deg,
+                    prev_work_xy=nn_wxy, plausible_radius_work=nn_rad_w,
+                    tpl_cache=tpl_cache,
+                )
+                if sc_nn >= 0.42 and sc_nn >= sc - 0.12:
+                    sc, xy = sc_nn, xy_nn
             # If locked-scale match dipped significantly (< 0.40, e.g. user changed minimap zoom),
             # immediately unlock and re-evaluate with all valid zoom scales BEFORE full-map re-acq.
             if use_locked_scale and sc < 0.40:
                 self._locked_zoom_yd = None
                 return eval_fine(slug, force_full_map=False)
+            # Periodic zoom re-check (every 2.5s) in case the user zoomed in/out while keeping sc >= 0.40
+            if use_locked_scale and (now_t - self._last_zoom_check_t) >= 2.5:
+                self._last_zoom_check_t = now_t
+                best_r = self._locked_zoom_yd
+                best_rs = sc
+                for r_yd in slug_radii:
+                    if r_yd == self._locked_zoom_yd:
+                        continue
+                    s_r = max(10, min(w_sz - 8, int(round(2.0 * float(r_yd) * 0.62 * d.map_scale / ratio))))
+                    sr, sxy = self._match_single_dungeon(
+                        slug, crop_sil, crop_edge, (s_r,), angles_deg,
+                        prev_work_xy=xy, plausible_radius_work=6.0, tpl_cache=tpl_cache,
+                    )
+                    if sr > best_rs + 0.04:
+                        best_rs = sr
+                        best_r = r_yd
+                        xy = sxy
+                if best_r != self._locked_zoom_yd:
+                    self._locked_zoom_yd = best_r
+                    sc = best_rs
+            # Neural disagreement recovery on non-outdoor dungeons: if OpenCV is locked onto a symmetric
+            # wrong-end corridor while neural (norm_u, norm_v) consistently points >75 yd away, check
+            # all zoom scales around neural (norm_u, norm_v) and snap back if OpenCV confirms.
+            if (
+                not force_full_map
+                and slug == self.active_slug
+                and prev_wxy is not None
+                and not self._is_outdoor_zone.get(slug, False)
+                and neural_pred is not None
+                and neural_pred.best_slug == slug
+                and neural_pred.best_prob >= 0.75
+            ):
+                nn_wxy = (float(neural_pred.norm_u) * float(w_sz), float(neural_pred.norm_v) * float(w_sz))
+                dist_yd = float(np.hypot(xy[0] - nn_wxy[0], xy[1] - nn_wxy[1])) * ratio / max(1e-4, float(d.map_scale))
+                if dist_yd > 75.0:
+                    self._nn_disagree_count += 1
+                    if self._nn_disagree_count >= 3:
+                        all_sc = tuple(sorted(set(
+                            max(10, min(w_sz - 8, int(round(2.0 * float(r_yd) * 0.62 * d.map_scale / ratio))))
+                            for r_yd in slug_radii
+                        )))
+                        nn_rad_w = max(24.0, (75.0 * d.map_scale) / ratio)
+                        sc_nn, xy_nn = self._match_single_dungeon(
+                            slug, crop_sil, crop_edge, all_sc, angles_deg,
+                            prev_work_xy=nn_wxy, plausible_radius_work=nn_rad_w,
+                            tpl_cache=tpl_cache,
+                        )
+                        if (sc_nn >= 0.45 and sc_nn >= sc - 0.05) or (sc < 0.40 and sc_nn >= 0.35):
+                            self._locked_zoom_yd = None
+                            self._nn_disagree_count = 0
+                            sc, xy = sc_nn, xy_nn
+                else:
+                    self._nn_disagree_count = 0
             # If the previous frame proposed a jump/re-acquisition candidate, also check a tight local
             # window around that candidate so multi-frame confirmation never deadlocks against the
             # 1.5s full-map re-acquisition throttle!
@@ -1141,6 +1226,16 @@ class MinimapTracker:
                 post = prior * like
                 post /= post.sum() + 1e-12
                 best_slug = order[int(np.argmax(post))]
+                # Prevent stale Bayesian prior (586x ratio at 0.88) from suppressing a strong neural
+                # zone detection when the active zone's raw match is weak.
+                if (
+                    neural_pred is not None
+                    and neural_pred.best_slug in raw_scores
+                    and neural_pred.best_slug != best_slug
+                    and neural_pred.best_prob >= 0.70
+                    and raw_scores.get(neural_pred.best_slug, 0.0) > raw_scores.get(best_slug, 0.0) + 0.08
+                ):
+                    best_slug = neural_pred.best_slug
                 best_raw = float(raw_scores.get(best_slug, 0.0))
                 active_raw = float(raw_scores.get(active_slug, 0.0))
                 active_is_outdoor = self._is_outdoor_zone.get(active_slug, False)
@@ -1160,10 +1255,25 @@ class MinimapTracker:
                     and neural_pred.best_prob < 0.25
                     and not recent_loading
                 )
+                strong_dungeon_entry = (
+                    not cand_is_outdoor
+                    and (
+                        (
+                            neural_pred is not None
+                            and neural_pred.best_slug == best_slug
+                            and (
+                                (best_raw >= 0.48 and neural_pred.best_prob >= 0.65)
+                                or (best_raw >= 0.35 and active_raw < 0.40 and neural_pred.best_prob >= 0.70)
+                            )
+                        )
+                        or (best_raw >= 0.62 and best_raw >= active_raw + 0.18)
+                    )
+                )
                 hold_outdoor_tunnel = (
                     active_is_outdoor
                     and self._smooth_px is not None
                     and active_slug in self.dungeons
+                    and not strong_dungeon_entry
                     and (
                         neural_cave_uncertain
                         or (dark_void_frac > 0.28 and not cand_is_outdoor and not recent_loading)
@@ -1205,12 +1315,29 @@ class MinimapTracker:
                 # Guard 2: Weak-match & time-aware switch hysteresis (works identically at 1 Hz and 60 Hz!).
                 hold_switch = False
                 if not hold_outdoor_tunnel and not hold_non_adjacent and best_slug != active_slug and self._smooth_px is not None and active_slug in self.dungeons:
-                    if best_raw < 0.42:
+                    flat_ui_occluded = (
+                        float(crop_edge.mean()) < 0.035
+                        and (neural_pred is None or neural_pred.best_prob < 0.35)
+                        and not recent_loading
+                    )
+                    leaving_dungeon_no_load = (not active_is_outdoor and not recent_loading and active_raw >= 0.40)
+                    nn_strong_override = (
+                        neural_pred is not None
+                        and neural_pred.best_slug == best_slug
+                        and neural_pred.best_prob >= 0.72
+                        and active_raw < 0.38
+                    )
+                    if flat_ui_occluded or (best_raw < 0.42 and not nn_strong_override):
+                        hold_switch = True
+                    elif leaving_dungeon_no_load and not (
+                        (best_raw >= 0.62 and best_raw >= active_raw + 0.18)
+                        or (neural_pred is not None and neural_pred.best_slug == best_slug and neural_pred.best_prob >= 0.75)
+                    ):
                         hold_switch = True
                     else:
                         entering_dungeon_no_load = (active_is_outdoor and not cand_is_outdoor and not recent_loading)
-                        need_frames = 3 if entering_dungeon_no_load else 2
-                        need_sec = 0.9 if entering_dungeon_no_load else 0.35
+                        need_frames = 2 if nn_strong_override else (3 if entering_dungeon_no_load else 2)
+                        need_sec = 0.25 if nn_strong_override else (0.9 if entering_dungeon_no_load else 0.35)
                         # Unmistakable adjacent outdoor-to-outdoor or post-loading-screen lock can switch immediately
                         unmistakable = (
                             recent_loading
@@ -1248,6 +1375,7 @@ class MinimapTracker:
             self._locked_zoom_yd = None
             self._jump_cand_px = None
             self._jump_confirm_count = 0
+            self._nn_disagree_count = 0
             self._switch_cand_slug = None
             self._switch_confirm_count = 0
             self.trail_px.clear()
@@ -1259,7 +1387,7 @@ class MinimapTracker:
         ratio = self._scale_ratio[best_slug]
         raw_px = np.array([wx * ratio, wy * ratio], dtype=np.float32)
 
-        # If inside an un-indexed dark tunnel/cave while in an outdoor zone, hold last known outdoor position
+        # If inside an un-indexed dark tunnel/cave while in an outdoor zone, or flat UI occlusion, hold position
         if (
             not (locked_slug and locked_slug in self.dungeons)
             and self._smooth_px is not None
@@ -1267,9 +1395,26 @@ class MinimapTracker:
                 (neural_pred is not None and neural_pred.best_prob < 0.25 and self._is_outdoor_zone.get(best_slug, False))
                 or (dark_void_frac > 0.28 and self._is_outdoor_zone.get(best_slug, False) and raw_scores.get(best_slug, 0.0) < 0.45)
                 or (dark_void_frac > 0.50 and raw_scores.get(best_slug, 0.0) < 0.48)
+                or (float(crop_edge.mean()) < 0.035 and (neural_pred is None or neural_pred.best_prob < 0.35))
             )
         ):
             raw_px = self._smooth_px.copy()
+
+        # Multi-level dungeon fallback (e.g. Sunken Temple lower pit occluded by upper floor in 2D map):
+        # if OpenCV match is weak (< 0.34) while neural AI is confident (>= 0.75) on this dungeon, use neural (u, v).
+        cv_score_pre = raw_cv_scores.get(best_slug)
+        if (
+            not self._is_outdoor_zone.get(best_slug, False)
+            and cv_score_pre is not None
+            and cv_score_pre < 0.34
+            and neural_pred is not None
+            and neural_pred.best_slug == best_slug
+            and neural_pred.best_prob >= 0.75
+        ):
+            raw_px = np.array(
+                [float(neural_pred.norm_u) * d.map_size_px, float(neural_pred.norm_v) * d.map_size_px],
+                dtype=np.float32,
+            )
 
         # High-precision full-resolution local refinement on native map pixels (only when full-res image is resident)
         if (

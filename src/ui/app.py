@@ -17,9 +17,9 @@ from tkinter import filedialog, simpledialog, ttk
 from typing import Any, Dict, List, Optional
 
 
-def _ensure_stdio() -> None:
-    """Redirect None stdout/stderr to a log file (or devnull) when launched via pythonw.exe."""
-    if sys.stdout is not None and sys.stderr is not None:
+def _ensure_stdio(force: bool = False) -> None:
+    """Redirect None (or detached) stdout/stderr to a log file (or devnull) when running windowless."""
+    if not force and sys.stdout is not None and sys.stderr is not None:
         return
     try:
         log_dir = Path("data/logs")
@@ -27,9 +27,9 @@ def _ensure_stdio() -> None:
         stream = open(log_dir / "forever_navigator.log", "a", encoding="utf-8", buffering=1)
     except Exception:
         stream = open(os.devnull, "w", encoding="utf-8")
-    if sys.stdout is None:
+    if force or sys.stdout is None:
         sys.stdout = stream
-    if sys.stderr is None:
+    if force or sys.stderr is None:
         sys.stderr = stream
 
 
@@ -475,6 +475,12 @@ class ForeverNavigatorApp:
 
         self.root = tk.Tk()
         self.root.title("ForeverNavigator — WoW: Forever Tactical Navigator & Replay")
+        try:
+            _ico = Path(__file__).with_name("forever_navigator.ico")
+            if _ico.is_file():
+                self.root.iconbitmap(default=str(_ico))
+        except Exception:
+            pass
         self.root.configure(bg=BG_APP)
         self.root.geometry("1200x840")
         self.root.minsize(820, 560)
@@ -2316,7 +2322,13 @@ def main() -> None:
     parser.add_argument("--index-dir", default="data/index")
     parser.add_argument("--fps", type=float, default=None)
     parser.add_argument("--tk", action="store_true", help="Force legacy Tkinter UI instead of GPU PySide6 UI")
+    parser.add_argument("--console", action="store_true", help="Keep attached console window open for debug output")
     args = parser.parse_args()
+    from ..navigator.win_launcher import detach_own_console, set_windows_app_id
+
+    set_windows_app_id()
+    if not args.console and detach_own_console():
+        _ensure_stdio(force=True)
     if not args.tk:
         try:
             from .qt_app import run_qt_app

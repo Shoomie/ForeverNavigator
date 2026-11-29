@@ -25,6 +25,7 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
+    QIcon,
     QImage,
     QMouseEvent,
     QPainter,
@@ -3355,7 +3356,9 @@ class ForeverNavigatorQtWindow(QMainWindow):
 def run_qt_app(index_dir: str | Path = "data/index", fps: Optional[float] = None) -> int:
     """Launch the GPU-accelerated PySide6 + ModernGL ForeverNavigator application."""
     from ..navigator.startup_cleanup import run_startup_cleanup
+    from ..navigator.win_launcher import ensure_app_icon, set_windows_app_id
 
+    set_windows_app_id()
     run_startup_cleanup(Path(index_dir).parent)
 
     fmt = QSurfaceFormat()
@@ -3368,6 +3371,11 @@ def run_qt_app(index_dir: str | Path = "data/index", fps: Optional[float] = None
 
     app = QApplication.instance() or QApplication(sys.argv)
     app.setStyleSheet(DARK_QSS)
+    icon_path = ensure_app_icon(Path(__file__).with_name("forever_navigator.ico"))
+    if icon_path is not None and icon_path.is_file():
+        app.setWindowIcon(QIcon(str(icon_path)))
     win = ForeverNavigatorQtWindow(index_dir=index_dir, fps=fps)
+    if icon_path is not None and icon_path.is_file():
+        win.setWindowIcon(QIcon(str(icon_path)))
     win.show()
     return int(app.exec())

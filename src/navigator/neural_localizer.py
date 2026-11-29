@@ -80,6 +80,7 @@ def format_model_label(stem: str, meta_path: Optional[Path] = None) -> str:
     """Return a compact, human-readable label for a model stem in UI dropdowns."""
     preset = {
         "forever_minimap_v2_fast": "v2 Fast (MobileNetV3)",
+        "forever_minimap_v2_accurate_tuned": "v2 Accurate Tuned (ConvNeXt)",
         "forever_minimap_v2_accurate": "v2 Accurate (ConvNeXt)",
         "forever_minimap_fast": "v1 Fast (MobileNetV3)",
         "forever_minimap_accurate": "v1 Accurate (ConvNeXt)",

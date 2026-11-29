@@ -20,9 +20,10 @@ ForeverNavigator only looks at your screen like OBS/Discord screen-share and rea
 ### Quick Start
 
 **Windows:**
-1. Double-click **`Start_ForeverNavigator.bat`** (automatically sets up `.venv` and lightweight dependencies on first launch).
-2. Click **`Pick Minimap...`** and drag a box around your WoW minimap (works cleanly at 100%–200% Windows DPI scaling).
-3. Click **`Start Capture`**. Use the **Polling** dropdown (`1–60 Hz`), **Model** selector, and **View: 2D / 3D** button as needed.
+1. First time: double-click **`Start_ForeverNavigator.bat`** (automatically sets up `.venv`, installs dependencies, and creates a **`ForeverNavigator`** app shortcut with no terminal window).
+2. Thereafter: double-click **`ForeverNavigator`** (`ForeverNavigator.lnk`) — or pin it to your Taskbar / copy it to your Desktop — to open ForeverNavigator directly like a normal Windows program with no terminal window. (Use `Start_ForeverNavigator.bat --console` if you ever want console logs.)
+3. Click **`Pick Minimap...`** and drag a box around your WoW minimap (works cleanly at 100%–200% Windows DPI scaling).
+4. Click **`Start Capture`**. Use the **Polling** dropdown (`1–60 Hz`), **Model** selector, and **View: 2D / 3D** button as needed.
 
 **Linux / macOS:**
 ```bash

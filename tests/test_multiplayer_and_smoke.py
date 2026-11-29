@@ -659,5 +659,87 @@ class TestWorldMapsAndModernUI(unittest.TestCase):
         tr.close()
 
 
+class TestWinLauncher(unittest.TestCase):
+    @staticmethod
+    def _make_fake_pe(subsystem: int) -> bytes:
+        import struct
+
+        pe_offset = 0x80
+        buf = bytearray(pe_offset + 128)
+        buf[0:2] = b"MZ"
+        struct.pack_into("<I", buf, 0x3C, pe_offset)
+        buf[pe_offset : pe_offset + 4] = b"PE\x00\x00"
+        struct.pack_into("<H", buf, pe_offset + 24, 0x20B)  # PE32+
+        struct.pack_into("<H", buf, pe_offset + 24 + 68, subsystem)
+        return bytes(buf)
+
+    def test_pe_subsystem_detection_and_repair(self):
+        from unittest import mock
+
+        from src.navigator.win_launcher import (
+            PE_SUBSYSTEM_WINDOWS_CUI,
+            PE_SUBSYSTEM_WINDOWS_GUI,
+            get_pe_subsystem,
+            repair_venv_pythonw,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base_dir = root / "base_py"
+            nt_dir = base_dir / "Lib" / "venv" / "scripts" / "nt"
+            nt_dir.mkdir(parents=True)
+            (base_dir / "pythonw.exe").write_bytes(self._make_fake_pe(PE_SUBSYSTEM_WINDOWS_GUI))
+            (nt_dir / "pythonw.exe").write_bytes(self._make_fake_pe(PE_SUBSYSTEM_WINDOWS_GUI))
+
+            venv_dir = root / ".venv"
+            scripts = venv_dir / "Scripts"
+            scripts.mkdir(parents=True)
+            (venv_dir / "pyvenv.cfg").write_text(f"home = {base_dir}\n", encoding="utf-8")
+            target_pw = scripts / "pythonw.exe"
+            target_pw.write_bytes(self._make_fake_pe(PE_SUBSYSTEM_WINDOWS_CUI))
+
+            self.assertEqual(get_pe_subsystem(target_pw), PE_SUBSYSTEM_WINDOWS_CUI)
+            with mock.patch("src.navigator.win_launcher.os.name", "nt"):
+                repaired = repair_venv_pythonw(venv_dir)
+                self.assertTrue(repaired)
+                self.assertEqual(get_pe_subsystem(target_pw), PE_SUBSYSTEM_WINDOWS_GUI)
+                # Second call is a no-op once already GUI subsystem
+                self.assertFalse(repair_venv_pythonw(venv_dir))
+
+    def test_console_is_python_only_guard(self):
+        from unittest import mock
+
+        from src.navigator.win_launcher import _console_is_python_only
+
+        with mock.patch(
+            "src.navigator.win_launcher._query_process_exe_name",
+            side_effect=lambda pid: {1: "python.exe", 2: "pythonw.exe", 3: "powershell.exe"}.get(pid),
+        ):
+            self.assertTrue(_console_is_python_only([1]))
+            self.assertTrue(_console_is_python_only([1, 2]))
+            self.assertFalse(_console_is_python_only([1, 3]))
+            self.assertFalse(_console_is_python_only([]))
+            self.assertFalse(_console_is_python_only([99]))
+
+    def test_ensure_app_icon_and_venv_gui_subsystem(self):
+        import os
+
+        from src.navigator.win_launcher import (
+            PE_SUBSYSTEM_WINDOWS_GUI,
+            ensure_app_icon,
+            get_pe_subsystem,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ico = ensure_app_icon(Path(tmp) / "test_icon.ico")
+            self.assertIsNotNone(ico)
+            self.assertTrue(ico.is_file())
+            self.assertGreater(ico.stat().st_size, 100)
+
+        venv_pw = Path(".venv/Scripts/pythonw.exe")
+        if os.name == "nt" and venv_pw.is_file():
+            self.assertEqual(get_pe_subsystem(venv_pw), PE_SUBSYSTEM_WINDOWS_GUI)
+
+
 if __name__ == "__main__":
     unittest.main()

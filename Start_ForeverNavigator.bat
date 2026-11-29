@@ -11,16 +11,24 @@ for %%A in (%*) do (
     if /i "%%~A"=="--console" set "USE_CONSOLE=1"
 )
 
+set "REQ_STAMP=none"
+for %%I in ("requirements-runtime.txt") do set "REQ_STAMP=%%~zI_%%~tI"
+
 if "%FORCE_UPDATE%"=="" (
-    if exist ".venv\Scripts\python.exe" (
-        ".venv\Scripts\python.exe" -c "import tkinter, numpy, PIL, cv2, mss, onnxruntime, moderngl, pyrr, websockets, PySide6" >nul 2>&1
-        if !ERRORLEVEL!==0 (
+    if exist ".venv\Scripts\pythonw.exe" if exist ".venv\.gui_ready" if exist "ForeverNavigator.lnk" (
+        set "SAVED_STAMP="
+        set /p SAVED_STAMP=<".venv\.gui_ready"
+        if "!SAVED_STAMP!"=="!REQ_STAMP!" (
             if "%INSTALL_ONLY%"=="1" (
                 echo All ForeverNavigator runtime dependencies are installed.
                 exit /b 0
             )
             goto :LAUNCH
         )
+    )
+    if exist ".venv\Scripts\python.exe" (
+        ".venv\Scripts\python.exe" -c "import tkinter, numpy, PIL, cv2, mss, onnxruntime, moderngl, pyrr, websockets, PySide6" >nul 2>&1
+        if !ERRORLEVEL!==0 goto :FINALIZE_SETUP
     )
 )
 
@@ -39,11 +47,7 @@ if %ERRORLEVEL%==0 (
         pause
         exit /b 1
     )
-    if "%INSTALL_ONLY%"=="1" (
-        echo All ForeverNavigator runtime dependencies are installed.
-        exit /b 0
-    )
-    goto :LAUNCH
+    goto :FINALIZE_SETUP
 )
 
 set "PY_CMD="
@@ -68,11 +72,21 @@ if %ERRORLEVEL% NEQ 0 (
     pause
     exit /b 1
 )
-if "%INSTALL_ONLY%"=="1" exit /b 0
+
+:FINALIZE_SETUP
+".venv\Scripts\python.exe" -m src.navigator.win_launcher --setup --project-dir "." >nul 2>&1
+if !ERRORLEVEL!==0 (
+    >".venv\.gui_ready" echo(!REQ_STAMP!
+)
+if "%INSTALL_ONLY%"=="1" (
+    echo All ForeverNavigator runtime dependencies are installed.
+    exit /b 0
+)
 
 :LAUNCH
 if "%USE_CONSOLE%"=="1" (
-    ".venv\Scripts\python.exe" -m src.ui.app
+    set "FN_KEEP_CONSOLE=1"
+    ".venv\Scripts\python.exe" -m src.ui.app --console
     if %ERRORLEVEL% NEQ 0 pause
     exit /b %ERRORLEVEL%
 )

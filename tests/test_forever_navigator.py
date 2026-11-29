@@ -92,6 +92,107 @@ class TestForeverNavigatorCore(unittest.TestCase):
         self.assertGreaterEqual(len(t.dungeons), 28)
         self.assertIn("ragefire_chasm", t.dungeons)
 
+    def test_outdoor_to_dungeon_transition_without_black_loading_screen(self):
+        from unittest.mock import MagicMock, patch
+        import numpy as np
+        from src.navigator.minimap_tracker import MinimapROI, MinimapTracker
+        from src.navigator.neural_localizer import NeuralPrediction
+        from src.navigator.tracker import DungeonData
+
+        # Outdoor zone: 512x512 with colorful high-contrast terrain features
+        import cv2
+        outdoor_img = np.full((512, 512, 3), (60, 110, 50), dtype=np.uint8)
+        cv2.circle(outdoor_img, (256, 256), 55, (190, 160, 100), -1)
+        cv2.rectangle(outdoor_img, (180, 240), (332, 272), (210, 190, 130), -1)
+        cv2.circle(outdoor_img, (220, 220), 25, (40, 90, 160), -1)
+        outdoor = DungeonData(
+            slug="dustwallow_marsh",
+            name="Dustwallow Marsh",
+            combatlog_keywords=[],
+            waypoints=np.zeros((0, 3), dtype=np.float32),
+            adjacency=[],
+            map_image=outdoor_img,
+            map_origin_xy=np.array([0.0, 0.0], dtype=np.float32),
+            map_scale=1.0,
+            embeddings_f32=np.zeros((0, 1), dtype=np.float32),
+            view_wp_idx=np.zeros((0,), dtype=np.int32),
+            wp_to_views=[],
+            bounds_xy=(0.0, 0.0, 512.0, 512.0),
+        )
+
+        # Indoor dungeon: mostly black void with a distinct bright corridor cross
+        dungeon_img = np.zeros((256, 256, 3), dtype=np.uint8)
+        dungeon_img[110:146, 60:196] = 175
+        dungeon_img[60:196, 118:138] = 175
+        dungeon = DungeonData(
+            slug="stockade",
+            name="The Stockade",
+            combatlog_keywords=["alcaz prison"],
+            waypoints=np.zeros((0, 3), dtype=np.float32),
+            adjacency=[],
+            map_image=dungeon_img,
+            map_origin_xy=np.array([0.0, 0.0], dtype=np.float32),
+            map_scale=2.0,
+            embeddings_f32=np.zeros((0, 1), dtype=np.float32),
+            view_wp_idx=np.zeros((0,), dtype=np.int32),
+            wp_to_views=[],
+            bounds_xy=None,
+        )
+
+        fake_nn = MagicMock()
+        fake_nn.available = True
+        fake_nn.model_stem = "mock"
+        fake_nn.extract_autocentered_minimap = lambda crop, _pred: crop
+
+        def _pred(slug: str, prob: float) -> NeuralPrediction:
+            return NeuralPrediction(
+                top_slugs=[(slug, prob)],
+                norm_u=0.5,
+                norm_v=0.5,
+                mm_cx=0.5,
+                mm_cy=0.5,
+                mm_r=0.45,
+                heading_deg=0.0,
+                embedding=np.zeros((8,), dtype=np.float32),
+                inference_ms=1.0,
+            )
+
+        fake_t = [100.0]
+        with patch("src.navigator.minimap_tracker.time.perf_counter", side_effect=lambda: fake_t[0]):
+            tracker = MinimapTracker(
+                dungeons={"dustwallow_marsh": outdoor, "stockade": dungeon},
+                dungeon_order=["dustwallow_marsh", "stockade"],
+                roi=MinimapROI(0.0, 0.0, 1.0, 1.0),
+                neural_localizer=fake_nn,
+                use_neural=True,
+                use_opencv=True,
+                use_gpu=False,
+            )
+
+            # 1. Establish lock in outdoor zone
+            fake_nn.predict.return_value = _pred("dustwallow_marsh", 0.92)
+            out_crop = outdoor_img[160:352, 160:352]
+            est_out = tracker.update(out_crop, is_already_cropped=True)
+            self.assertEqual(est_out.dungeon_slug, "dustwallow_marsh")
+
+            # 2. Unmapped dark cave (low neural certainty) should hold outdoor zone
+            dark_cave = np.zeros((128, 128, 3), dtype=np.uint8)
+            dark_cave[56:72, 56:72] = 120
+            fake_nn.predict.return_value = _pred("stockade", 0.15)
+            for _ in range(4):
+                fake_t[0] += 0.5
+                est_cave = tracker.update(dark_cave, is_already_cropped=True)
+                self.assertEqual(est_cave.dungeon_slug, "dustwallow_marsh")
+
+            # 3. Real dungeon entry without a black loading screen (e.g. Alcaz Prison -> stockade)
+            #    must switch even when dark_void_frac > 0.28.
+            dungeon_crop = dungeon_img[64:192, 64:192]
+            fake_nn.predict.return_value = _pred("stockade", 0.95)
+            for _ in range(4):
+                fake_t[0] += 0.5
+                est_in = tracker.update(dungeon_crop, is_already_cropped=True)
+            self.assertEqual(est_in.dungeon_slug, "stockade")
+
 
 if __name__ == "__main__":
     unittest.main()
