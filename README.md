@@ -19,6 +19,11 @@ ForeverNavigator only looks at your screen like OBS/Discord screen-share and rea
 
 ### Quick Start
 
+**Before you start (Python required):**
+- ForeverNavigator needs **Python 3** (Python **3.12** recommended; 3.11+ works) installed on your computer to set up and run.
+- **Download Python:** [python.org/downloads](https://www.python.org/downloads/) *(Windows tip: during installation, check **"Add python.exe to PATH"** if shown, then click **Install Now**).*
+- *(If you already have [`uv`](https://docs.astral.sh/uv/) installed, it will download Python automatically.)*
+
 **Windows:**
 1. First time: double-click **`Start_ForeverNavigator.bat`** (automatically sets up `.venv`, installs dependencies, and creates a **`ForeverNavigator`** app shortcut with no terminal window).
 2. Thereafter: double-click **`ForeverNavigator`** (`ForeverNavigator.lnk`) — or pin it to your Taskbar / copy it to your Desktop — to open ForeverNavigator directly like a normal Windows program with no terminal window. (Use `Start_ForeverNavigator.bat --console` if you ever want console logs.)
